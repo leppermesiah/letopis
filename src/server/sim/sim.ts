@@ -253,6 +253,8 @@ export class Simulation {
   private wild = new Uint8Array(0);
   /** camps that have cut all they may around them: nomads move on */
   private woodGone = new Set<number>();
+  /** how full each open map is against its share of the people the world holds (1 = full), set every month */
+  private mapFull = new Map<string, number>();
   trees: Uint8Array = new Uint8Array(0);
   /** trees that changed this month, as [tile, stage, tile, stage, ...] for the viewers */
   treeChanges: number[] = [];
@@ -1831,13 +1833,24 @@ export class Simulation {
     const guardian = pop < 40 ? 0.45 : pop < 80 ? 0.65 : pop < 150 ? 0.85 : 1;
     // the world holds about as many people as the real one did in that year, in its own scale: near that number
     // fewer children are born, above it hardly any
-    const full = this.mars ? 0 : pop / this.peopleCap();
-    const crowd = Math.max(0.03, Math.min(1, 1 - (full - 0.85) / 0.3));
+    // each open map holds its own share: an empty new land fills fast while the old ones are full
+    const cap = this.peopleCap();
+    const full = this.mars ? 0 : pop / cap;
+    const share = cap / (this.s.grid?.open.length ?? 1);
+    const onMap = new Map<string, number>();
+    for (const b of this.s.bands) {
+      const k = mapKey(...this.mapAt(Math.round(b.cx), Math.round(b.cy)));
+      onMap.set(k, (onMap.get(k) ?? 0) + (members.get(b.id)?.length ?? 0));
+    }
+    this.mapFull.clear();
+    for (const [k, n] of onMap) this.mapFull.set(k, this.mars ? 0 : n / share);
+    const damp = (f: number) => Math.max(0.03, Math.min(1, 1 - (f - 0.85) / 0.3));
     const babies: [Band, Person, Person | null][] = [];
     for (const b of this.s.bands) {
       const m = members.get(b.id)!;
       if (!m.length) continue;
       const ratio = b.fed ?? 1.2;
+      const crowd = Math.min(damp(this.mapFull.get(mapKey(...this.mapAt(Math.round(b.cx), Math.round(b.cy)))) ?? 0), damp(full - 0.15));
       const now = b.lastNeed > 0 ? (b.lastProd + b.food) / b.lastNeed : 1;
       const hungry = now < 1 ? 1 - now : 0;
       const temp = this.t.temp[idx(Math.round(b.cx), Math.round(b.cy))];
@@ -2061,7 +2074,10 @@ export class Simulation {
       const limit = this.mars ? 450 : b.settled ? this.townLimit(b) : 40 + Math.round(avg(m, (p) => p.genes.soc) * 20);
       // too many mouths for this land: some leave to find their own
       const crowded = !b.settled && m.length >= 24 && (b.fed ?? 1) < 1.05 && this.rng.chance(0.012);
-      if (m.length > limit || crowded) this.split(b, m, members);
+      // a settled village with a nearly empty land around it sends young families out early and farther
+      const frontier = !this.mars && b.settled && !b.isle && (this.mapFull.get(mapKey(...this.mapAt(Math.round(b.cx), Math.round(b.cy)))) ?? 1) < 0.5;
+      const early = frontier && m.length > Math.max(40, limit * 0.45) && this.rng.chance(0.02);
+      if (m.length > limit || crowded || early) this.split(b, m, members, undefined, early ? 34 : undefined);
       // a big harbour town that knows colonies now and then sends a ship of settlers to a far shore
       else if (b.settled && m.length > limit * 0.6 && this.hasTech(b, 'colonies') && this.rng.chance(0.002)) {
         const dest = this.colonySite(b);
@@ -2118,7 +2134,9 @@ export class Simulation {
     }
     // a new camp needs wood: at least five big trees close by
     const big = this.treesNear(x, y, 4, BIG);
-    if (big < 5) return -1;
+    // in the cold north a few trees do for people who know warm clothes, or who fish by the shore
+    const north = t.temp[c] < 0.3 && (this.hasTech(self, 'clothing') || (t.fish[c] > 0 && this.hasTech(self, 'fishing')));
+    if (big < (north ? 2 : 5)) return -1;
     let s = Math.min(12, big) * 0.3;
     for (let oy = -R; oy <= R; oy += 2) for (let ox = -R; ox <= R; ox += 2) {
       if (!inBounds(x + ox, y + oy)) continue;
@@ -2255,7 +2273,7 @@ export class Simulation {
     return best;
   }
 
-  private split(b: Band, m: Person[], members: Map<number, Person[]>, colony?: { x: number; y: number }) {
+  private split(b: Band, m: Person[], members: Map<number, Person[]>, colony?: { x: number; y: number }, far?: number) {
     // a founding couple leaves with their children and some friends
     // the founder is a man in his prime: he becomes the elder of the new band
     const adults = m.filter((p) => p.sex === 0 && p.id !== b.chiefId && this.ageOf(p) >= 20 && this.ageOf(p) <= 45 && p.partnerId);
@@ -2278,7 +2296,7 @@ export class Simulation {
     // where to go
     let best: { x: number; y: number } | null = colony ?? null, bestS = 0;
     for (let k = 0; k < (colony ? 0 : 30); k++) {
-      const r = this.rng.range(9, b.settled ? 22 : 16);
+      const r = this.rng.range(9, far ?? (b.settled ? 22 : 16));
       const a = this.rng.range(0, Math.PI * 2);
       const x = Math.round(b.cx + Math.cos(a) * r), y = Math.round(b.cy + Math.sin(a) * r);
       // on Mars any flat ground away from the other domes will do
@@ -2952,8 +2970,11 @@ export class Simulation {
   /** a way over the sea to an empty shore of another land (on map `only` if given), or null */
   private seaRoute(start: number, home: number, self: Band, only?: [number, number]): { path: number[]; dest: [number, number]; region: number } | null {
     const { prev, seen } = this.seaFrom(start);
+    // a land is taken once it has about a village for every 1200 tiles; thinly settled lands still call
+    const villages = new Map<number, number>();
+    for (const o of this.s.bands) if (inBounds(Math.round(o.cx), Math.round(o.cy))) { const r = this.regions[idx(Math.round(o.cx), Math.round(o.cy))]; villages.set(r, (villages.get(r) ?? 0) + 1); }
     const taken = new Set<number>();
-    for (const o of this.s.bands) if (inBounds(Math.round(o.cx), Math.round(o.cy))) taken.add(this.regions[idx(Math.round(o.cx), Math.round(o.cy))]);
+    for (const [r, n] of villages) if (n >= Math.max(1, this.regionSize(r) / 1200)) taken.add(r);
     for (const sh of this.s.fleet ?? []) if (sh.dest[0] >= 0) taken.add(this.regions[idx(sh.dest[0], sh.dest[1])]);
     // landings on lands nobody lives on: the first water tile reached next to each of them
     const shores = new Map<number, [number, number]>();
