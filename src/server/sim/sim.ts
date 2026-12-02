@@ -1850,7 +1850,9 @@ export class Simulation {
       const m = members.get(b.id)!;
       if (!m.length) continue;
       const ratio = b.fed ?? 1.2;
-      const crowd = Math.min(damp(this.mapFull.get(mapKey(...this.mapAt(Math.round(b.cx), Math.round(b.cy)))) ?? 0), damp(full - 0.15));
+      // an empty map only speeds births up; a crowded old map is never held back harder than the whole world is
+      const local = this.mapFull.get(mapKey(...this.mapAt(Math.round(b.cx), Math.round(b.cy)))) ?? 0;
+      const crowd = Math.min(Math.max(damp(full), damp(local)), damp(full - 0.15));
       const now = b.lastNeed > 0 ? (b.lastProd + b.food) / b.lastNeed : 1;
       const hungry = now < 1 ? 1 - now : 0;
       const temp = this.t.temp[idx(Math.round(b.cx), Math.round(b.cy))];
