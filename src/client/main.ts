@@ -1325,6 +1325,21 @@ app.ticker.add((t) => {
   // one bad frame must not freeze the page: Pixi stops its ticker on an error
   try { frameStep(t); } catch (e) { console.error(e); }
 });
+// ?fpm=6 (frames per minute): for weak screens such as a wall mirror, the map is drawn only a few times a minute so the
+// menus and texts stay quick; a touch or the mouse wakes it up for a while
+const FPM = Math.max(0, Number(new URLSearchParams(location.search).get('fpm')) || 0);
+if (FPM > 0) {
+  let awakeUntil = 0;
+  app.ticker.stop();
+  setInterval(() => { if (performance.now() > awakeUntil) app.ticker.update(); }, 60000 / FPM);
+  const wake = () => {
+    awakeUntil = performance.now() + 15000;
+    if (!app.ticker.started) app.ticker.start();
+    setTimeout(() => { if (performance.now() >= awakeUntil) app.ticker.stop(); }, 15100);
+  };
+  for (const ev of ['pointerdown', 'wheel'] as const) $('#stage').addEventListener(ev, wake, { passive: true });
+  for (const ms of [2000, 5000, 10000]) setTimeout(() => app.ticker.update(), ms);
+}
 function frameStep(t: { deltaMS: number; deltaTime: number }) {
   const now = performance.now();
   tourStep(now);
