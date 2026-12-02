@@ -767,6 +767,30 @@ $('#card').addEventListener('click', (e) => {
   else openRef(el);
 });
 
+/** the daily snapshots of this world: pick one and the world goes on from that day (the present is archived) */
+async function showBackups() {
+  const list = await api<{ file: string; year: number; people: number }[]>('/api/backups').catch(() => null);
+  if (!list) return;
+  const rows = list.map((b) => `<li><button class="btn" data-restore="${esc(b.file)}">${esc(b.file.slice(0, 10))}</button> ${esc(fmtYear(b.year))}, ${b.people.toLocaleString(LOCALE)} ${esc(T('души', 'people', 'Menschen'))}</li>`).join('');
+  openCard(`<h3>${esc(T('Бекъпи', 'Backups', 'Sicherungen'))}</h3>
+    <p>${esc(T('Снимка на света се пази всеки ден. Избери ден и светът продължава от него. Сегашният свят се пази в архива.',
+      'A snapshot of the world is kept every day. Pick a day and the world goes on from there. The present world is kept in the archive.',
+      'Jeden Tag wird ein Abbild der Welt gespeichert. Wähle einen Tag, und die Welt geht von dort aus weiter. Die jetzige Welt bleibt im Archiv.'))}</p>
+    ${rows ? `<ul class="backups">${rows}</ul>` : `<p>${esc(T('Още няма бекъпи.', 'No backups yet.', 'Noch keine Sicherungen.'))}</p>`}`);
+  for (const el of $('#cardBody').querySelectorAll<HTMLButtonElement>('[data-restore]')) {
+    el.onclick = async () => {
+      const f = el.dataset.restore!;
+      if (!confirm(T(`Да върна ли света към ${f.slice(0, 10)}? Всичко след това ще се изгуби (сегашният свят остава в архива).`,
+        `Take the world back to ${f.slice(0, 10)}? Everything after it is lost (the present world stays in the archive).`,
+        `Die Welt auf den ${f.slice(0, 10)} zurücksetzen? Alles danach geht verloren (die jetzige Welt bleibt im Archiv).`))) return;
+      el.disabled = true;
+      const r = await fetch(`/api/restore?file=${encodeURIComponent(f)}`, { method: 'POST' }).catch(() => null);
+      if (!r?.ok) { el.disabled = false; alert(((await r?.json().catch(() => null)) as { error?: string } | null)?.error ?? 'error'); return; }
+      location.reload();
+    };
+  }
+}
+
 async function showPerson(id: number) {
   const d = await api<PersonDetail>(`/api/person/${id}`).catch(() => null);
   if (!d) return;
@@ -1246,7 +1270,12 @@ function setupMenu(inApp: boolean) {
   };
   group('Изглед', 'View', 'Ansicht', $('#tourBtn'), $('#nightBtn'), $('#planetBtn'), ...(inApp ? [maps, $('#sideToggle')] : []));
   group('Звук', 'Sound', 'Ton', wraps.find((w) => w.querySelector('#soundBtn')) ?? null);
-  group('Настройки', 'Settings', 'Einstellungen', wraps.find((w) => w.classList.contains('app-wrap')) ?? null, $('#realBtn'), $('#kidsBtn'), $('#langSel'), $('#helpBtn'));
+  const backupBtn = document.createElement('button');
+  backupBtn.id = 'backupBtn'; backupBtn.className = 'btn';
+  backupBtn.textContent = `⟲  ${T('Бекъпи', 'Backups', 'Sicherungen')}`;
+  backupBtn.title = T('Върни света към по-стар ден', 'Take the world back to an earlier day', 'Die Welt auf einen früheren Tag zurücksetzen');
+  backupBtn.onclick = () => void showBackups();
+  group('Настройки', 'Settings', 'Einstellungen', wraps.find((w) => w.classList.contains('app-wrap')) ?? null, $('#realBtn'), $('#kidsBtn'), $('#langSel'), backupBtn, $('#helpBtn'));
   if (inApp) document.body.append(btn, menu);
   else {
     const wrap = document.createElement('span');

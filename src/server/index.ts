@@ -4,7 +4,7 @@ import { createGzip, gunzipSync, gzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { Simulation, SimState } from './sim/sim';
+import { Simulation, SimState, yearOf } from './sim/sim';
 import { Store } from './db';
 import { Moving, View, movingOf, snapshotFor, tickFor, viewFor, worldInfoFor } from './views';
 import { minimap } from './minimap';
@@ -45,6 +45,7 @@ function snapshotDay() {
   const file = path.join(SNAP_DIR, `${day}.json.gz`);
   if (existsSync(file) || !existsSync(STATE_FILE)) return;
   copyFileSync(STATE_FILE, file);
+  writeMeta(`${day}.json.gz`, sim.s.worldId, sim.s.tick, sim.s.people.length);
   if (existsSync(MARS_FILE)) copyFileSync(MARS_FILE, path.join(SNAP_DIR, `${day}-mars.json.gz`));
   const all = snapshots('');
   const keep = new Set(all.slice(0, 7));
@@ -56,10 +57,63 @@ function snapshotDay() {
   }
   for (const f of all) if (!keep.has(f)) {
     unlinkSync(path.join(SNAP_DIR, f));
+    const meta = path.join(SNAP_DIR, f.replace('.json.gz', '.meta.json'));
+    if (existsSync(meta)) unlinkSync(meta);
     const mf = path.join(SNAP_DIR, f.replace('.json.gz', '-mars.json.gz'));
     if (existsSync(mf)) unlinkSync(mf);
   }
   log(`Снимка на света: ${day} (пазят се ${keep.size})`);
+}
+
+/** what a snapshot holds, kept in a small file beside it so the list of backups opens fast */
+interface SnapMeta { file: string; world: string; year: number; people: number }
+function writeMeta(f: string, world: string, tick: number, people: number): SnapMeta {
+  const m = { file: f, world, year: Math.floor(yearOf(tick)), people };
+  writeFileSync(path.join(SNAP_DIR, f.replace('.json.gz', '.meta.json')), JSON.stringify(m));
+  return m;
+}
+function snapMeta(f: string): SnapMeta | null {
+  try { return JSON.parse(readFileSync(path.join(SNAP_DIR, f.replace('.json.gz', '.meta.json')), 'utf8')) as SnapMeta; } catch { /* not there yet */ }
+  try {
+    const st = JSON.parse(gunzipSync(readFileSync(path.join(SNAP_DIR, f))).toString('utf8')) as SimState;
+    return writeMeta(f, st.worldId, st.tick, st.people.length);
+  } catch { return null; }
+}
+
+/** the world goes back to one of its snapshots and goes on from there; the present is kept in the archive */
+function restoreSnapshot(f: string): string | null {
+  if (!snapshots('').includes(f)) return 'няма такъв бекъп';
+  let st: SimState;
+  try { st = JSON.parse(gunzipSync(readFileSync(path.join(SNAP_DIR, f))).toString('utf8')) as SimState; } catch { return 'бекъпът не се чете'; }
+  if (st.worldId !== sim.s.worldId) return 'бекъпът е от друг свят';
+  save();
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  copyFileSync(STATE_FILE, path.join(DATA, 'archive', `before-restore-${stamp}.json.gz`));
+  if (existsSync(MARS_FILE)) copyFileSync(MARS_FILE, path.join(DATA, 'archive', `before-restore-${stamp}-mars.json.gz`));
+  const marsNow = mars?.s.worldId;
+  const next = new Simulation(st);
+  store.rewind(st.worldId, st.tick, Math.floor(next.year), st.nextBandId, st.nextEventId);
+  sim = next;
+  mars = null;
+  const mf = path.join(SNAP_DIR, f.replace('.json.gz', '-mars.json.gz'));
+  if (existsSync(mf)) {
+    copyFileSync(mf, MARS_FILE);
+    mars = loadMars();
+    if (mars) store.rewind(mars.s.worldId, mars.s.tick, Math.floor(mars.year), mars.s.nextBandId, mars.s.nextEventId);
+  } else {
+    // Mars came after this snapshot: it is gone again, with its chronicle
+    if (existsSync(MARS_FILE)) unlinkSync(MARS_FILE);
+    if (marsNow) store.rewind(marsNow, -1, -1e9, 0, 0);
+  }
+  sim.use();
+  bindLookup();
+  infos.clear();
+  pendingEvents = []; marsPending = [];
+  save();
+  lastSave = Date.now();
+  log(`Светът е върнат от бекъпа ${f}, година ${Math.floor(sim.year)}, ${sim.s.people.length} души`);
+  for (const ws of [...clients.keys(), ...marsClients.keys()]) ws.send(JSON.stringify({ t: 'newworld' }));
+  return null;
 }
 
 function loadOrCreate(): Simulation {
@@ -383,6 +437,11 @@ const server = http.createServer((req, res) => {
       return json(res, { ...span, rows: store.stats(world, 400, from, q('to')) });
     }
     if (p === '/api/worlds') return json(res, store.worlds());
+    if (p === '/api/backups') return json(res, snapshots('').map(snapMeta).filter((m): m is SnapMeta => !!m && m.world === sim.s.worldId));
+    if (p === '/api/restore' && req.method === 'POST') {
+      const err = restoreSnapshot(String(url.searchParams.get('file') ?? ''));
+      return err ? json(res, { error: err }, 400) : json(res, { ok: true });
+    }
     if (p === '/api/secrets') return json(res, { found: sim2.secretFinds() });
     if (p.startsWith('/api/secret/') && req.method === 'POST') {
       const r = sim2.findSecret(Number(p.split('/').pop()));

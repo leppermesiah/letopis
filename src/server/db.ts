@@ -183,6 +183,16 @@ export class Store {
     this.db.prepare('UPDATE worlds SET ended = ?, summary = ? WHERE id = ?').run(Date.now(), summary, id);
   }
 
+  /** back to a snapshot: what was written after it goes (its chronicle, charts, dead and gone clans) */
+  rewind(world: string, tick: number, year: number, nextBandId: number, nextEventId: number) {
+    this.db.exec('BEGIN');
+    this.db.prepare('DELETE FROM chronicle WHERE world = ? AND (tick > ? OR id >= ?)').run(world, tick, nextEventId);
+    this.db.prepare('DELETE FROM stats WHERE world = ? AND tick > ?').run(world, tick);
+    this.db.prepare("DELETE FROM dead WHERE world = ? AND json_extract(json, '$.died') > ?").run(world, tick);
+    this.db.prepare("DELETE FROM gone_bands WHERE world = ? AND (id >= ? OR json_extract(json, '$.endedYear') > ?)").run(world, nextBandId, year);
+    this.db.exec('COMMIT');
+  }
+
   worlds() {
     return this.db.prepare('SELECT * FROM worlds ORDER BY started DESC').all();
   }
