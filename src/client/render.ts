@@ -1908,11 +1908,12 @@ export class WorldRenderer {
   }
 
   /** called every frame */
-  frame(dt: number, nowMs: number) {
+  /** `live` false: only the camera moved (a slow screen redraws the world a few times a minute), nothing walks or flows */
+  frame(dt: number, nowMs: number, live = true) {
     // zoomed far out the whole map is on screen: everything stands still (only the snow still comes and goes)
     const still = this.world.scale.x <= 0.5;
     this.still = still;
-    if (!still) this.time += dt / 60;
+    if (!still && live) this.time += dt / 60;
     if (this.waterFilter) {
       const want = still ? null : [this.waterFilter];
       if ((this.waterLayer.filters?.length ?? 0) !== (want?.length ?? 0)) this.waterLayer.filters = want;
@@ -1971,9 +1972,14 @@ export class WorldRenderer {
     }
     this.peopleLayer.visible = zoom > 0.4;
     this.labelLayer.alpha = 1;
-    if (still) {
+    if (still || !live) {
       // no walking, fire or banners: just keep the camp names readable
       for (const c of this.camps.values()) c.scaleTag(zoom);
+      if (!live && !still) {
+        for (const p of this.people.values()) p.c.visible = p.c.x > vx - 80 && p.c.x < vx + vw + 80 && p.c.y > vy - 80 && p.c.y < vy + vh + 160;
+        for (const c of this.camps.values()) c.c.visible = c.pos.x > vx - 140 && c.pos.x < vx + vw + 140 && c.pos.y > vy - 140 && c.pos.y < vy + vh + 220;
+        return;
+      }
       this.secretFrame(nowMs, zoom, winter);
       return;
     }

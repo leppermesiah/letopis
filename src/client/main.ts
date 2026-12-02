@@ -1328,17 +1328,19 @@ app.ticker.add((t) => {
 // ?fpm=6 (frames per minute): for weak screens such as a wall mirror, the map is drawn only a few times a minute so the
 // menus and texts stay quick; a touch or the mouse wakes it up for a while
 const FPM = Math.max(0, Number(new URLSearchParams(location.search).get('fpm')) || 0);
+/** with ?fpm the people, animals and water move only on the slow beat, also while the camera pans */
+let worldDue = true;
 if (FPM > 0) {
   let awakeUntil = 0;
   app.ticker.stop();
-  setInterval(() => { if (performance.now() > awakeUntil) app.ticker.update(); }, 60000 / FPM);
+  setInterval(() => { worldDue = true; if (performance.now() > awakeUntil) app.ticker.update(); }, 60000 / FPM);
   const wake = () => {
     awakeUntil = performance.now() + 15000;
     if (!app.ticker.started) app.ticker.start();
     setTimeout(() => { if (performance.now() >= awakeUntil) app.ticker.stop(); }, 15100);
   };
   for (const ev of ['pointerdown', 'wheel'] as const) $('#stage').addEventListener(ev, wake, { passive: true });
-  for (const ms of [2000, 5000, 10000]) setTimeout(() => app.ticker.update(), ms);
+  for (const ms of [2000, 5000, 10000]) setTimeout(() => { worldDue = true; app.ticker.update(); }, ms);
 }
 function frameStep(t: { deltaMS: number; deltaTime: number }) {
   const now = performance.now();
@@ -1349,7 +1351,8 @@ function frameStep(t: { deltaMS: number; deltaTime: number }) {
   cam.y += (cam.ty - cam.y) * k;
   cam.zoom += (cam.tz - cam.zoom) * k;
   applyCam();
-  r.frame(t.deltaTime, Date.now());
+  r.frame(t.deltaTime, Date.now(), !FPM || worldDue);
+  worldDue = false;
   sound.frame(cam.x, cam.y, cam.zoom, app.screen.width / 2);
   // nothing moves when zoomed far out: while the camera rests too, draw a few times a second only
   const resting = Math.abs(cam.tx - cam.x) + Math.abs(cam.ty - cam.y) < 0.5 && Math.abs(cam.tz - cam.zoom) < 0.002;
