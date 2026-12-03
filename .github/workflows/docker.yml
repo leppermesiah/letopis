@@ -47,7 +47,8 @@ jobs:
           build-args: |
             LETOPIS_CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || '' }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # pull requests only get a read-only token: they read the cache but do not write it
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
 
   # the Android app: the game from the server at home, with notifications
   android:
